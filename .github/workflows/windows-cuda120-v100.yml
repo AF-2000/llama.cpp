@@ -93,6 +93,11 @@ jobs:
           $stage = "dist/llama.cpp-windows-cuda12.0-sm70-static"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $files.FullName $stage
+          $cudaBin = Join-Path $env:CUDA_PATH "bin"
+          foreach ($pattern in @("cublas*.dll", "nvJitLink*.dll", "nvrtc*.dll", "nvrtc-builtins*.dll")) {
+            Get-ChildItem (Join-Path $cudaBin $pattern) -File -ErrorAction SilentlyContinue |
+              Copy-Item -Destination $stage -Force
+          }
           $sha = (git rev-parse HEAD).Trim()
           $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
           @"
@@ -133,7 +138,7 @@ jobs:
         with:
           tag_name: cuda120-sm70-${{ steps.package.outputs.source_sha }}
           name: "Windows CUDA 12.0 / Tesla V100 - ${{ steps.package.outputs.source_sha }}"
-          target_commitish: ${{ steps.package.outputs.source_sha }}
+          target_commitish: master
           prerelease: true
           make_latest: false
           generate_release_notes: false

@@ -47,8 +47,20 @@ jobs:
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vsPath -or !(Test-Path $installer)) { throw "Visual Studio 2022 installer or C++ workload not found." }
           Write-Host "Visual Studio installation: $vsPath"
-          & $installer modify --installPath "$vsPath" --channelId VisualStudio.17.Release --add "Microsoft.VisualStudio.Component.VC.14.34.17.4.x86.x64" --quiet --norestart
-          if ($LASTEXITCODE -ne 0) { throw "MSVC 14.34 installation failed with exit code $LASTEXITCODE." }
+          # setup.exe is the installed Visual Studio Installer, not the bootstrapper.
+          # Use Start-Process -Wait to avoid checking the toolset while modify is still running.
+          $installerArgs = @(
+            "modify",
+            "--installPath", "`"$vsPath`"",
+            "--channelId", "VisualStudio.17.Release",
+            "--add", "Microsoft.VisualStudio.Component.VC.14.34.17.4.x86.x64",
+            "--quiet",
+            "--norestart"
+          )
+          $installProcess = Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait -PassThru -NoNewWindow
+          if ($installProcess.ExitCode -ne 0) {
+            throw "MSVC 14.34 installation failed with exit code $($installProcess.ExitCode)."
+          }
           $toolset = Join-Path $vsPath "VC\Tools\MSVC\14.34.31933"
           if (!(Test-Path (Join-Path $toolset "bin\Hostx64\x64\cl.exe"))) {
             throw "Expected MSVC 14.34.31933 compiler was not installed."

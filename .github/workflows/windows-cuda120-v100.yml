@@ -42,12 +42,10 @@ jobs:
           toolset: 14.38.33130
 
       - name: Install CUDA Toolkit 12.0.1
-        uses: Jimver/cuda-toolkit@v0.2.29
+        uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: "12.0.1"
-          method: network
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","cusparse","cusparse_dev","curand","curand_dev","nvrtc","nvrtc_dev","nvtx","visual_studio_integration"]'
-          use-github-cache: false
+          method: local
 
       - name: Show toolchain
         shell: pwsh

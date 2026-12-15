@@ -66,7 +66,7 @@ jobs:
             -DCMAKE_CUDA_ARCHITECTURES=70 `
             -DGGML_NATIVE=OFF `
             -DBUILD_SHARED_LIBS=OFF `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>" `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
             -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
             -DGGML_OPENMP=OFF `
             -DLLAMA_BUILD_TESTS=OFF `
@@ -135,7 +135,7 @@ jobs:
         with:
           tag_name: cuda120-sm70-${{ steps.package.outputs.source_sha }}
           name: "Windows CUDA 12.0 / Tesla V100 - ${{ steps.package.outputs.source_sha }}"
-          target_commitish: master
+          target_commitish: ${{ steps.package.outputs.source_sha }}
           prerelease: true
           make_latest: false
           generate_release_notes: false

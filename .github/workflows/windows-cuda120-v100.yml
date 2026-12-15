@@ -49,8 +49,8 @@ jobs:
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vsPath -or !(Test-Path $installer)) { throw "Visual Studio 2022 installer or C++ workload not found." }
           Write-Host "Visual Studio installation: $vsPath"
-          $args = @("modify", "--installPath", $vsPath, "--add", "Microsoft.VisualStudio.Component.VC.14.34.17.4.x86.x64", "--quiet", "--wait", "--norestart")
-          $p = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+          $installerArgs = @("modify", "--installPath", $vsPath, "--add", "Microsoft.VisualStudio.Component.VC.14.34.17.4.x86.x64", "--quiet", "--wait", "--norestart")
+          $p = Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "MSVC 14.34 installation failed with exit code $($p.ExitCode)." }
           $toolset = Join-Path $vsPath "VC\Tools\MSVC\14.34.31933"
           if (!(Test-Path (Join-Path $toolset "bin\Hostx64\x64\cl.exe"))) {
@@ -81,7 +81,7 @@ jobs:
         working-directory: llama.cpp
         shell: pwsh
         run: |
-          cmake -S . -B "${{ env.BUILD_DIR }}" -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.38.33130" `
+          cmake -S . -B "${{ env.BUILD_DIR }}" -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.34.31933" `
             -DGGML_CUDA=ON `
             -DCMAKE_CUDA_ARCHITECTURES=70 `
             -DGGML_NATIVE=OFF `
@@ -130,7 +130,7 @@ jobs:
           CUDA Toolkit: 12.0.1
           CUDA architecture: sm_70 (Tesla V100)
           Platform: Windows x64
-          Compiler: MSVC 2022 v143 (14.38.33130)
+          Compiler: MSVC 2022 v143 (14.34.31933)
           C/C++ runtime: static (/MT, Release)
           CUDA runtime: static
           Shared llama/ggml libraries: disabled
@@ -170,7 +170,7 @@ jobs:
             - Source commit: `${{ steps.package.outputs.source_sha }}`
             - CUDA Toolkit: 12.0.1
             - CUDA target: sm_70 (Tesla V100)
-            - MSVC: Visual Studio 2022 v143, toolset 14.38.33130
+            - MSVC: Visual Studio 2022 v143, toolset 14.34.31933
             - C/C++ runtime: static CRT (/MT)
             - CUDA runtime: static
             - llama.cpp/ggml shared libraries: disabled

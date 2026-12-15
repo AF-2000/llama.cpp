@@ -11,8 +11,6 @@ on:
   push:
     branches:
       - master
-    paths:
-      - ".github/workflows/windows-cuda120-v100.yml"
   schedule:
     - cron: "23 4 * * *"
 

@@ -1,0 +1,157 @@
+name: Windows CUDA 12.0 - Tesla V100 (sm_70)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "llama.cpp ref to build (branch, tag, or commit; default: master)"
+        required: false
+        default: "master"
+        type: string
+  schedule:
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-cuda120-v100
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      BUILD_DIR: build-cuda120-sm70
+      CUDA_ARCH: "70"
+
+    steps:
+      - name: Checkout upstream llama.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ github.event.inputs.source_ref || 'master' }}
+          path: llama.cpp
+          fetch-depth: 0
+
+      - name: Set up MSVC 2022 (CUDA 12.0-compatible v143 toolset)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: 14.38.33130
+
+      - name: Install CUDA Toolkit 12.0.1
+        uses: Jimver/cuda-toolkit@v0.2.29
+        with:
+          cuda: "12.0.1"
+          method: network
+          sub-packages: '["nvcc","cudart","cublas","cublas_dev","cusparse","cusparse_dev","curand","curand_dev","nvrtc","nvrtc_dev","nvtx","visual_studio_integration"]'
+          use-github-cache: false
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          cmake --version
+          cl
+          nvcc --version
+          nvcc --list-gpu-arch
+
+      - name: Configure
+        working-directory: llama.cpp
+        shell: pwsh
+        run: |
+          cmake -S . -B "${{ env.BUILD_DIR }}" -G "Visual Studio 17 2022" -A x64 -T "v143,version=14.38.33130" `
+            -DGGML_CUDA=ON `
+            -DCMAKE_CUDA_ARCHITECTURES=70 `
+            -DGGML_NATIVE=OFF `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>" `
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
+            -DGGML_OPENMP=OFF `
+            -DLLAMA_BUILD_TESTS=OFF `
+            -DLLAMA_BUILD_EXAMPLES=ON `
+            -DLLAMA_BUILD_TOOLS=ON `
+            -DLLAMA_BUILD_SERVER=ON `
+            -DLLAMA_CURL=OFF
+
+      - name: Build Release
+        working-directory: llama.cpp
+        shell: pwsh
+        run: cmake --build "${{ env.BUILD_DIR }}" --config Release --parallel
+
+      - name: Package binaries and build manifest
+        id: package
+        working-directory: llama.cpp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = Join-Path "${{ env.BUILD_DIR }}" "bin/Release"
+          if (!(Test-Path $bin)) { $bin = Join-Path "${{ env.BUILD_DIR }}" "bin" }
+          $files = Get-ChildItem $bin -File | Where-Object { $_.Extension -in @(".exe", ".dll") }
+          if (!$files -or !(($files | Where-Object Name -eq "llama-cli.exe"))) {
+            throw "Expected llama-cli.exe was not found in $bin"
+          }
+          $stage = "dist/llama.cpp-windows-cuda12.0-sm70-static"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $files.FullName $stage
+          $sha = (git rev-parse HEAD).Trim()
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          @"
+          llama.cpp Windows CUDA build
+
+          Source repository: https://github.com/ggml-org/llama.cpp
+          Source commit: $sha
+          CUDA Toolkit: 12.0.1
+          CUDA architecture: sm_70 (Tesla V100)
+          Platform: Windows x64
+          Compiler: MSVC 2022 v143 (14.38.33130)
+          C/C++ runtime: static (/MT, Release)
+          CUDA runtime: static
+          Shared llama/ggml libraries: disabled
+
+          Notes:
+          - NVIDIA display driver is still required (nvcuda.dll).
+          - Place model files separately; no model is included.
+          - This package targets CUDA-capable NVIDIA GPUs with compute capability 7.0.
+          "@ | Set-Content -Encoding utf8 (Join-Path $stage "BUILD-INFO.txt")
+          $archive = "llama.cpp-windows-cuda12.0-sm70-static-$($sha.Substring(0,12)).zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+          "source_sha=$sha" >> $env:GITHUB_OUTPUT
+          "built_at=$builtAt" >> $env:GITHUB_OUTPUT
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-cuda120-sm70-static
+          path: llama.cpp/llama.cpp-windows-cuda12.0-sm70-static-*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: cuda120-sm70-${{ steps.package.outputs.source_sha }}
+          name: "Windows CUDA 12.0 / Tesla V100 - ${{ steps.package.outputs.source_sha }}"
+          target_commitish: master
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Automated Windows x64 build of upstream llama.cpp.
+
+            - Source commit: `${{ steps.package.outputs.source_sha }}`
+            - CUDA Toolkit: 12.0.1
+            - CUDA target: sm_70 (Tesla V100)
+            - MSVC: Visual Studio 2022 v143, toolset 14.38.33130
+            - C/C++ runtime: static CRT (/MT)
+            - CUDA runtime: static
+            - llama.cpp/ggml shared libraries: disabled
+
+            The NVIDIA display driver remains a runtime dependency. Models are not included.
+          files: llama.cpp/${{ steps.package.outputs.archive }}
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

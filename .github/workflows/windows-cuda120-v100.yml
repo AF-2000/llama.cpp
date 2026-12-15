@@ -38,6 +38,27 @@ jobs:
           path: llama.cpp
           fetch-depth: 0
 
+      - name: Work around MSVC 14.34 parser ICE in peg-parser.h
+        working-directory: llama.cpp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $file = "common/peg-parser.h"
+          $source = Get-Content $file -Raw
+          $old = 'common_peg_parser through(const common_peg_parser & content, const common_peg_parser & delimiter) { return through(content, { { delimiter } }); }'
+          $new = @'
+          common_peg_parser through(const common_peg_parser & content, const common_peg_parser & delimiter) {
+              std::vector<common_peg_until_branch> branches(1);
+              branches[0].delimiter = delimiter;
+              return through(content, branches);
+          }
+          '@.Trim()
+          if (!$source.Contains($old)) {
+            throw "Expected peg-parser.h overload was not found; refusing to modify an unexpected upstream source version."
+          }
+          $source = $source.Replace($old, $new)
+          Set-Content -Path $file -Value $source -Encoding utf8 -NoNewline
+
       - name: Install CUDA 12.0-compatible MSVC v143 toolset
         shell: pwsh
         run: |

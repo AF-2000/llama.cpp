@@ -167,7 +167,6 @@ jobs:
           Shared llama/ggml libraries: disabled
 
           Notes:
-          - NVIDIA display driver is still required (nvcuda.dll).
           - CUDA 12.0 runtime and cuBLAS DLLs must be available separately on PATH.
           - NVIDIA display driver is required (nvcuda.dll).
           - Place model files separately; no model is included.
@@ -183,7 +182,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: llama-server-windows-cuda120-sm70
-          path: llama.cpp/llama.cpp-windows-cuda12.0-sm70-static-*.zip
+          path: llama.cpp/llama-server-windows-cuda12.0-sm70-*.zip
           if-no-files-found: error
           retention-days: 14
 

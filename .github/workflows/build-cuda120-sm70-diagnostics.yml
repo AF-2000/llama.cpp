@@ -50,6 +50,11 @@ jobs:
           "MSBUILD=$msbuild" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Using $msbuild"
 
+      - name: Initialize MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Build NVIDIA deviceQuery and bandwidthTest
         shell: pwsh
         run: |
@@ -61,7 +66,7 @@ jobs:
           )
           foreach ($project in $projects) {
             if (!(Test-Path $project.Solution)) { throw "Missing solution: $($project.Solution)" }
-            & $env:MSBUILD $project.Solution /m /t:Build /p:Configuration=Release /p:Platform=x64 /p:RuntimeLibrary=MultiThreaded
+            & $env:MSBUILD $project.Solution /m /t:Build /p:Configuration=Release /p:Platform=x64 /p:RuntimeLibrary=MultiThreaded /p:CudaCodeGeneration=compute_70,sm_70
             if ($LASTEXITCODE -ne 0) { throw "Build failed: $($project.Name)" }
           }
 
@@ -141,7 +146,7 @@ jobs:
           }
           '@ | Set-Content -Path $src -Encoding ascii
           $out = Join-Path $env:RUNNER_TEMP "cuda_smoke.exe"
-          & "$env:CUDA_PATH\bin\nvcc.exe" -ccbin "cl.exe" -arch=sm_70 -O2 -Xcompiler="/MT" $src -o $out
+          & "$env:CUDA_PATH\bin\nvcc.exe" -ccbin "cl.exe" -arch=sm_70 -O2 --cudart static -Xcompiler="/MT" $src -o $out
           if ($LASTEXITCODE -ne 0) { throw "nvcc failed: $LASTEXITCODE" }
           if (!(Test-Path $out)) { throw "cuda_smoke.exe was not produced" }
 

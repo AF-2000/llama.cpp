@@ -1,0 +1,185 @@
+name: Windows CUDA 12.0 GPU Diagnostics (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-cuda120-sm70-diagnostics
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CUDA_ARCH: "70"
+      SAMPLES_REF: "v12.0"
+
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+
+      - name: Install CUDA 12.0-compatible MSVC v143 toolset
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\\Microsoft Visual Studio\\Installer\\vswhere.exe"
+          $installer = "${env:ProgramFiles(x86)}\\Microsoft Visual Studio\\Installer\\setup.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vsPath -or !(Test-Path $installer)) { throw "Visual Studio Installer or C++ workload not found." }
+          $installerArgs = @(
+            "modify", "--installPath", "`"$vsPath`"",
+            "--channelId", "VisualStudio.17.Release",
+            "--add", "Microsoft.VisualStudio.Component.VC.14.34.17.4.x86.x64",
+            "--quiet", "--norestart"
+          )
+          $p = Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "MSVC 14.34 installation failed: $($p.ExitCode)" }
+          if (!(Test-Path (Join-Path $vsPath "VC\\Tools\\MSVC\\14.34.31933\\bin\\Hostx64\\x64\\cl.exe"))) {
+            throw "MSVC 14.34.31933 was not installed."
+          }
+
+      - name: Set up MSVC 2022
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: 14.34.31933
+
+      - name: Install CUDA Toolkit 12.0.1
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: "12.0.1"
+          method: local
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          cmake --version
+          cl
+          nvcc --version
+
+      - name: Checkout NVIDIA CUDA Samples 12.0
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch "${env:SAMPLES_REF}" https://github.com/NVIDIA/cuda-samples.git cuda-samples
+          if ($LASTEXITCODE -ne 0) { throw "Could not clone NVIDIA/cuda-samples @ ${env:SAMPLES_REF}" }
+
+      - name: Build deviceQuery and bandwidthTest for sm_70
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $projects = @(
+            "cuda-samples\\Samples\\1_Utilities\\deviceQuery\\deviceQuery_vs2019.vcxproj",
+            "cuda-samples\\Samples\\1_Utilities\\bandwidthTest\\bandwidthTest_vs2019.vcxproj"
+          )
+          foreach ($project in $projects) {
+            $content = Get-Content $project -Raw
+            $content = $content.Replace(
+              "compute_50,sm_50;compute_52,sm_52;compute_60,sm_60;compute_61,sm_61;compute_70,sm_70;compute_75,sm_75;compute_80,sm_80;compute_86,sm_86;compute_90,sm_90;",
+              "compute_70,sm_70;"
+            )
+            Set-Content -Path $project -Value $content -Encoding utf8 -NoNewline
+            msbuild $project /m /t:Build /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:VCToolsVersion=14.34.31933 /p:WindowsTargetPlatformVersion=10.0
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $project" }
+          }
+          foreach ($exe in @("deviceQuery.exe", "bandwidthTest.exe")) {
+            $path = Join-Path "cuda-samples\\bin\\win64\\Release" $exe
+            if (!(Test-Path $path)) { throw "Expected output missing: $path" }
+          }
+
+      - name: Build cuda_smoke.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          nvcc -arch=sm_70 -O2 --cudart=static -Xcompiler "/MT" ".github/cuda-smoke/cuda_smoke.cu" -o "dist/cuda_smoke.exe"
+          if ($LASTEXITCODE -ne 0) { throw "cuda_smoke compilation failed." }
+          if (!(Test-Path "dist/cuda_smoke.exe")) { throw "cuda_smoke.exe was not generated." }
+
+      - name: Package diagnostic tools
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist/cuda120-sm70-diagnostics"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "cuda-samples\\bin\\win64\\Release\\deviceQuery.exe" $stage
+          Copy-Item "cuda-samples\\bin\\win64\\Release\\bandwidthTest.exe" $stage
+          Copy-Item "dist\\cuda_smoke.exe" $stage
+          @'
+          Windows CUDA 12.0 / sm_70 GPU diagnostics
+
+          Contents
+          - deviceQuery.exe    NVIDIA CUDA Samples v12.0 device/runtime capability query
+          - bandwidthTest.exe  NVIDIA CUDA Samples v12.0 host/device bandwidth test
+          - cuda_smoke.exe     Minimal CUDA Runtime API + kernel + allocation/copy smoke test
+
+          Build target
+          - Windows x64; intended for Windows Server 2016 and later
+          - CUDA Toolkit 12.0.1
+          - CUDA code generation: sm_70 (Tesla V100 / compute capability 7.0)
+          - MSVC 2022 v143, toolset 14.34.31933
+          - Release; static MSVC runtime (/MT)
+          - CUDA Runtime linked statically into each executable
+
+          Runtime requirements
+          - NVIDIA display driver compatible with CUDA 12.0 (nvcuda.dll)
+          - No CUDA Toolkit DLL bundle is included.
+          - Run from an elevated or ordinary console as appropriate for local policy.
+
+          Suggested checks
+          1. deviceQuery.exe        (expect "Result = PASS")
+          2. bandwidthTest.exe      (expect "Result = PASS")
+          3. cuda_smoke.exe         (expect "CUDA_SMOKE_PASS")
+
+          These executables are cross-built on a GitHub-hosted Windows runner. The
+          workflow does not have a Tesla V100 attached, so actual GPU execution must
+          be performed on the target Windows Server 2016 machine.
+          '@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding utf8
+          Get-ChildItem $stage -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content -Path (Join-Path $stage "SHA256SUMS.txt") -Encoding ascii
+          $zip = "cuda120-sm70-windows-diagnostics.zip"
+          Compress-Archive -Path "$stage\\*" -DestinationPath $zip -Force
+          "archive=$zip" >> $env:GITHUB_OUTPUT
+          "samples_ref=${env:SAMPLES_REF}" >> $env:GITHUB_OUTPUT
+          "built_at=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))" >> $env:GITHUB_OUTPUT
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cuda120-sm70-windows-diagnostics
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish separate one-off GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: cuda120-sm70-diagnostics-${{ github.run_id }}
+          name: "Windows CUDA 12.0 / sm_70 GPU Diagnostics (run ${{ github.run_number }})"
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          files: ${{ steps.package.outputs.archive }}
+          body: |
+            Standalone, manually-triggered Windows GPU diagnostics package.
+
+            - Windows x64; intended for Windows Server 2016 and later
+            - CUDA Toolkit: 12.0.1
+            - GPU architecture: sm_70 (Tesla V100)
+            - MSVC: Visual Studio 2022 v143, toolset 14.34.31933
+            - NVIDIA CUDA Samples ref: `${{ steps.package.outputs.samples_ref }}`
+            - CUDA runtime: statically linked; no CUDA Toolkit DLLs bundled
+            - Includes deviceQuery.exe, bandwidthTest.exe, cuda_smoke.exe
+
+            This release is independent of the llama.cpp release workflows. The
+            GitHub-hosted runner performs compilation only; run the executables on
+            the target GPU machine to validate the installed driver and hardware.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

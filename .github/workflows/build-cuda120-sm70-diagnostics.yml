@@ -176,8 +176,8 @@ jobs:
 
           Runtime requirements:
             - NVIDIA Windows display driver compatible with CUDA 12.0
-            - CUDA 12.0 runtime DLL (cudart64_120.dll) available in PATH, or CUDA 12.0 installed
-            - Microsoft Visual C++ x64 runtime if not already present
+            - NVIDIA driver exposing nvcuda.dll and supporting CUDA 12.0
+            - CUDA runtime is statically linked; cudart64_120.dll is not required at runtime.
 
           Notes:
             - These binaries are compiled for x64 and CUDA architecture sm_70.
@@ -188,10 +188,8 @@ jobs:
           '@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding ascii
           $zip = Join-Path $env:RUNNER_TEMP "cuda120-sm70-diagnostics.zip"
           Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
-          Get-FileHash $zip -Algorithm SHA256 | Format-List | Out-String | Set-Content (Join-Path $stage "SHA256.txt")
-          # Recreate archive with checksum included.
-          Remove-Item $zip
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          "SHA256: $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           "BUNDLE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Publish one-off diagnostic release

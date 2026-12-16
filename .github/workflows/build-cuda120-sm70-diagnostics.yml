@@ -157,7 +157,7 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP "cuda120-sm70-diagnostics"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           foreach ($name in @("deviceQuery", "bandwidthTest")) {
-            $exe = Get-ChildItem -Path "$env:GITHUB_WORKSPACE\cuda-samples\Samples\1_Utilities\$name" -Recurse -Filter "$name.exe" | Where-Object { $_.FullName -match "\\(x64|win64)\\Release\\" -or $_.FullName -match "\\Release\\" } | Select-Object -First 1
+            $exe = Get-ChildItem -Path "$env:GITHUB_WORKSPACE\cuda-samples\bin\win64\Release" -Filter "$name.exe" | Select-Object -First 1
             if (!$exe) { throw "Could not find Release $name.exe" }
             Copy-Item $exe.FullName (Join-Path $stage "$name.exe")
           }

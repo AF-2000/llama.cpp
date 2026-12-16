@@ -1,0 +1,207 @@
+name: One-off CUDA 12.0 / SM 7.0 diagnostic tools
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cuda120-sm70-diagnostics
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout llama.cpp
+        uses: actions/checkout@v4
+
+      - name: Checkout CUDA Samples v12.0
+        uses: actions/checkout@v4
+        with:
+          repository: NVIDIA/cuda-samples
+          ref: v12.0
+          path: cuda-samples
+
+      - name: Install CUDA Toolkit 12.0.1 (without display driver)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $env:RUNNER_TEMP "cuda_12.0.1_windows.exe"
+          Invoke-WebRequest -Uri "https://developer.download.nvidia.com/compute/cuda/12.0.1/network_installers/cuda_12.0.1_windows_network.exe" -OutFile $installer
+          $p = Start-Process -FilePath $installer -ArgumentList @("-s", "-n") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "CUDA installer failed: $($p.ExitCode)" }
+          $cuda = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.0"
+          if (!(Test-Path (Join-Path $cuda "bin\nvcc.exe"))) { throw "CUDA 12.0 nvcc.exe was not installed" }
+          "CUDA_PATH=$cuda" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$cuda\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Locate MSBuild
+        id: vs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products "*" -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          if (!$msbuild) { throw "MSBuild not found" }
+          "MSBUILD=$msbuild" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using $msbuild"
+
+      - name: Build NVIDIA deviceQuery and bandwidthTest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $samples = Join-Path $env:GITHUB_WORKSPACE "cuda-samples\Samples\1_Utilities"
+          $projects = @(
+            @{ Name = "deviceQuery"; Solution = Join-Path $samples "deviceQuery\deviceQuery_vs2022.sln" },
+            @{ Name = "bandwidthTest"; Solution = Join-Path $samples "bandwidthTest\bandwidthTest_vs2022.sln" }
+          )
+          foreach ($project in $projects) {
+            if (!(Test-Path $project.Solution)) { throw "Missing solution: $($project.Solution)" }
+            & $env:MSBUILD $project.Solution /m /t:Build /p:Configuration=Release /p:Platform=x64 /p:RuntimeLibrary=MultiThreaded
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $($project.Name)" }
+          }
+
+      - name: Build cuda_smoke.exe for sm_70
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $src = Join-Path $env:RUNNER_TEMP "cuda_smoke.cu"
+          @'
+          #include <cuda_runtime.h>
+          #include <cstdio>
+          #include <vector>
+
+          __global__ void write_pattern(float* p, size_t n, int device) {
+              size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+              if (i < n) p[i] = (float)i * 0.5f + (float)device;
+          }
+
+          static bool check(cudaError_t e, const char* where, int dev) {
+              if (e == cudaSuccess) return true;
+              std::printf("[GPU %d] FAIL: %s: %s\n", dev, where, cudaGetErrorString(e));
+              return false;
+          }
+
+          int main() {
+              int count = 0;
+              cudaError_t e = cudaGetDeviceCount(&count);
+              if (e != cudaSuccess) {
+                  std::printf("cudaGetDeviceCount failed: %s\n", cudaGetErrorString(e));
+                  return 2;
+              }
+              std::printf("CUDA runtime device count: %d\n", count);
+              if (count == 0) return 3;
+
+              const size_t n = 16ull * 1024ull * 1024ull;
+              const size_t bytes = n * sizeof(float);
+              std::vector<float> host(n);
+              int failed = 0;
+
+              for (int d = 0; d < count; ++d) {
+                  cudaDeviceProp prop{};
+                  bool ok = check(cudaSetDevice(d), "cudaSetDevice", d);
+                  if (ok) ok = check(cudaGetDeviceProperties(&prop, d), "cudaGetDeviceProperties", d);
+                  if (ok) std::printf("\n[GPU %d] %s | CC %d.%d | %.0f MiB\n",
+                                      d, prop.name, prop.major, prop.minor,
+                                      (double)prop.totalGlobalMem / (1024.0 * 1024.0));
+                  float* device = nullptr;
+                  if (ok) ok = check(cudaMalloc(&device, bytes), "cudaMalloc 64 MiB", d);
+                  if (ok) {
+                      write_pattern<<<(unsigned)((n + 255) / 256), 256>>>(device, n, d);
+                      ok = check(cudaGetLastError(), "kernel launch", d);
+                  }
+                  if (ok) ok = check(cudaDeviceSynchronize(), "kernel synchronize", d);
+                  if (ok) ok = check(cudaMemcpy(host.data(), device, bytes, cudaMemcpyDeviceToHost), "D2H copy", d);
+                  if (ok) {
+                      const size_t probes[] = {0, 1, 1024, n / 2, n - 1};
+                      for (size_t i : probes) {
+                          float expected = (float)i * 0.5f + (float)d;
+                          if (host[i] != expected) {
+                              std::printf("[GPU %d] FAIL: data mismatch at %llu (got %.1f expected %.1f)\n",
+                                          d, (unsigned long long)i, host[i], expected);
+                              ok = false;
+                              break;
+                          }
+                      }
+                  }
+                  if (device) {
+                      cudaError_t freeError = cudaFree(device);
+                      if (freeError != cudaSuccess) ok = false;
+                  }
+                  std::printf("[GPU %d] %s\n", d, ok ? "PASS" : "FAIL");
+                  if (!ok) ++failed;
+                  cudaDeviceReset();
+              }
+              std::printf("\nResult: %d/%d GPU(s) passed\n", count - failed, count);
+              return failed ? 1 : 0;
+          }
+          '@ | Set-Content -Path $src -Encoding ascii
+          $out = Join-Path $env:RUNNER_TEMP "cuda_smoke.exe"
+          & "$env:CUDA_PATH\bin\nvcc.exe" -ccbin "cl.exe" -arch=sm_70 -O2 -Xcompiler="/MT" $src -o $out
+          if ($LASTEXITCODE -ne 0) { throw "nvcc failed: $LASTEXITCODE" }
+          if (!(Test-Path $out)) { throw "cuda_smoke.exe was not produced" }
+
+      - name: Assemble diagnostic bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:RUNNER_TEMP "cuda120-sm70-diagnostics"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($name in @("deviceQuery", "bandwidthTest")) {
+            $exe = Get-ChildItem -Path "$env:GITHUB_WORKSPACE\cuda-samples\Samples\1_Utilities\$name" -Recurse -Filter "$name.exe" | Where-Object { $_.FullName -match "\\(x64|win64)\\Release\\" -or $_.FullName -match "\\Release\\" } | Select-Object -First 1
+            if (!$exe) { throw "Could not find Release $name.exe" }
+            Copy-Item $exe.FullName (Join-Path $stage "$name.exe")
+          }
+          Copy-Item "$env:RUNNER_TEMP\cuda_smoke.exe" (Join-Path $stage "cuda_smoke.exe")
+          @'
+          CUDA 12.0 / SM 7.0 diagnostic tools
+          Target: Windows Server 2016 x64, NVIDIA Tesla V100 (compute capability 7.0)
+          Build toolkit: CUDA Toolkit 12.0.1
+          CUDA Samples source: NVIDIA/cuda-samples tag v12.0
+
+          Files:
+            deviceQuery.exe   NVIDIA CUDA Samples device enumeration and capability query
+            bandwidthTest.exe NVIDIA CUDA Samples host/device bandwidth test
+            cuda_smoke.exe    Per-device CUDA allocation, kernel launch, synchronization,
+                              device-to-host copy, and data-integrity smoke test
+
+          Runtime requirements:
+            - NVIDIA Windows display driver compatible with CUDA 12.0
+            - CUDA 12.0 runtime DLL (cudart64_120.dll) available in PATH, or CUDA 12.0 installed
+            - Microsoft Visual C++ x64 runtime if not already present
+
+          Notes:
+            - These binaries are compiled for x64 and CUDA architecture sm_70.
+            - The GitHub-hosted build runner has no Tesla V100 GPU; hardware execution must
+              be performed on the target Windows Server 2016 machine.
+            - bandwidthTest is a transfer-bandwidth diagnostic, not a GPU compute stress test.
+            - Run each executable from an elevated or ordinary command prompt as appropriate.
+          '@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding ascii
+          $zip = Join-Path $env:RUNNER_TEMP "cuda120-sm70-diagnostics.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+          Get-FileHash $zip -Algorithm SHA256 | Format-List | Out-String | Set-Content (Join-Path $stage "SHA256.txt")
+          # Recreate archive with checksum included.
+          Remove-Item $zip
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+          "BUNDLE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish one-off diagnostic release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: cuda120-sm70-diagnostics-${{ github.sha }}
+          name: CUDA 12.0 / SM 7.0 Diagnostic Tools
+          body: |
+            One-off diagnostic utility bundle for Windows Server 2016 x64 and Tesla V100 (SM 7.0).
+
+            Contains NVIDIA CUDA Samples v12.0 `deviceQuery.exe` and `bandwidthTest.exe`,
+            plus `cuda_smoke.exe` for per-GPU allocation/kernel/copy verification.
+
+            Built with CUDA Toolkit 12.0.1. The hosted runner cannot execute GPU tests;
+            validate on the target V100 system.
+          files: ${{ env.BUNDLE }}
+          prerelease: true
+          make_latest: false

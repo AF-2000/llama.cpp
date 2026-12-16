@@ -6,7 +6,7 @@
 #define CUDA_CHECK(call) do { \
     cudaError_t err__ = (call); \
     if (err__ != cudaSuccess) { \
-        std::fprintf(stderr, "CUDA_ERROR: %s failed: %s (%d)\\n", #call, cudaGetErrorString(err__), (int)err__); \
+        std::fprintf(stderr, "CUDA_ERROR: %s failed: %s (%d)\n", #call, cudaGetErrorString(err__), (int)err__); \
         return 1; \
     } \
 } while (0)
@@ -21,7 +21,7 @@ int main() {
     int device_count = 0;
     CUDA_CHECK(cudaGetDeviceCount(&device_count));
     if (device_count < 1) {
-        std::fprintf(stderr, "CUDA_ERROR: no CUDA-capable device detected\\n");
+        std::fprintf(stderr, "CUDA_ERROR: no CUDA-capable device detected\n");
         return 2;
     }
 
@@ -29,7 +29,7 @@ int main() {
     CUDA_CHECK(cudaSetDevice(device));
     cudaDeviceProp prop{};
     CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
-    std::printf("Device %d: %s, compute capability %d.%d, %.0f MiB VRAM\\n",
+    std::printf("Device %d: %s, compute capability %d.%d, %.0f MiB VRAM\n",
         device, prop.name, prop.major, prop.minor,
         (double)prop.totalGlobalMem / (1024.0 * 1024.0));
 
@@ -48,7 +48,7 @@ int main() {
 
     for (int i = 0; i < count; ++i) {
         if (host_out[i] != host_in[i] * 3 + 7) {
-            std::fprintf(stderr, "CUDA_ERROR: validation failed at index %d\\n", i);
+            std::fprintf(stderr, "CUDA_ERROR: validation failed at index %d\n", i);
             cudaFree(device_in);
             cudaFree(device_out);
             return 3;
